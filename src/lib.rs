@@ -20,7 +20,8 @@ use payment::error::{Error as PaymentError, Response};
 use payment::{express, Payment};
 use reqwest::header::CONTENT_LENGTH;
 use rust_decimal::Decimal;
-use secrecy::{CloneableSecret, DebugSecret, ExposeSecret, Secret, SerializableSecret, Zeroize};
+use secrecy::{CloneableSecret, ExposeSecret, SecretBox, SerializableSecret};
+use zeroize::Zeroize;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
@@ -30,7 +31,7 @@ use url::Url;
 use uuid::Uuid;
 
 /// Paynow API key
-pub type ApiKey = Secret<Key>;
+pub type ApiKey = SecretBox<Key>;
 
 /// Paynow integration key
 #[derive(Clone, Serialize, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
@@ -49,7 +50,6 @@ impl Zeroize for Key {
 }
 
 impl CloneableSecret for Key {}
-impl DebugSecret for Key {}
 impl SerializableSecret for Key {}
 
 #[derive(Clone, Serialize, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
@@ -62,7 +62,6 @@ impl Zeroize for Hash {
 }
 
 impl CloneableSecret for Hash {}
-impl DebugSecret for Hash {}
 impl SerializableSecret for Hash {}
 
 /// Paynow client
@@ -175,7 +174,7 @@ impl Client {
         #[derive(Deserialize)]
         struct NotFound {
             status: status::NotFound,
-            hash: Secret<Hash>,
+            hash: SecretBox<Hash>,
         }
         let id = self.id;
         let status = status::Message;
@@ -225,17 +224,17 @@ impl Client {
         Ok(status)
     }
 
-    fn hash(&self, msg: Arguments) -> Secret<Hash> {
+    fn hash(&self, msg: Arguments) -> SecretBox<Hash> {
         let mut hasher = Sha512::new();
         hasher.update(format!(
             "{msg}{key}",
             msg = msg,
             key = self.key.expose_secret().0
         ));
-        Secret::new(Hash(format!("{:X}", hasher.finalize())))
+        SecretBox::new(Box::new(Hash(upper_hex(hasher.finalize().as_ref()))))
     }
 
-    fn validate_hash(&self, hash: &Secret<Hash>, msg: Arguments) -> Result<(), Error> {
+    fn validate_hash(&self, hash: &SecretBox<Hash>, msg: Arguments) -> Result<(), Error> {
         let expected_hash = self.hash(msg);
         if hash.expose_secret() != expected_hash.expose_secret() {
             return Err(Error::HashMismatch(msg.to_string()));
@@ -261,6 +260,16 @@ impl Client {
         }
         serde_urlencoded::from_str(&message).map_err(|e| Error::UnexpectedResponse(e, message))
     }
+}
+
+fn upper_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(char::from(HEX[usize::from(byte >> 4)]));
+        out.push(char::from(HEX[usize::from(byte & 0x0f)]));
+    }
+    out
 }
 
 enum Payload<'a, T: Serialize> {

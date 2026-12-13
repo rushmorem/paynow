@@ -28,7 +28,7 @@ use crate::{status, Client, Error, Hash, Payload};
 use async_trait::async_trait;
 use error::Error as PaymentError;
 use rust_decimal::Decimal;
-use secrecy::Secret;
+use secrecy::SecretBox;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -96,7 +96,7 @@ impl Submit for &'_ Payment<'_> {
         struct Msg<'a> {
             #[serde(flatten)]
             payment: &'a Payment<'a>,
-            hash: Secret<Hash>,
+            hash: SecretBox<Hash>,
         }
         let endpoint = client
             .base
@@ -147,7 +147,7 @@ pub struct Response {
     browser_url: Url,
     #[serde(rename = "pollurl")]
     poll_url: Url,
-    hash: Secret<Hash>,
+    hash: SecretBox<Hash>,
 }
 
 impl Response {

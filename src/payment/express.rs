@@ -29,7 +29,7 @@ use super::Submit;
 use crate::{status, Client, Error, Hash, Payload};
 use async_trait::async_trait;
 use celes::Country;
-use secrecy::Secret;
+use secrecy::SecretBox;
 use serde::{Deserialize, Serialize};
 use url::Url;
 
@@ -188,7 +188,7 @@ impl Submit for &'_ Payment<'_> {
             method: &'static str,
             #[serde(flatten)]
             payment: &'a Payment<'a>,
-            hash: Secret<Hash>,
+            hash: SecretBox<Hash>,
         }
         let endpoint = client
             .base
@@ -250,7 +250,7 @@ pub struct Response {
     paynow_reference: u64,
     #[serde(rename = "pollurl")]
     poll_url: Url,
-    hash: Secret<Hash>,
+    hash: SecretBox<Hash>,
 }
 
 impl Response {

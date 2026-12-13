@@ -2,7 +2,7 @@
 
 use crate::{Client, Hash};
 use rust_decimal::Decimal;
-use secrecy::Secret;
+use secrecy::SecretBox;
 use serde::de::{self, Unexpected, Visitor};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -24,7 +24,7 @@ pub struct Update {
     poll_url: Url,
     #[serde(flatten)]
     token: Option<Token>,
-    hash: Secret<Hash>,
+    hash: SecretBox<Hash>,
 }
 
 impl Update {
@@ -89,7 +89,8 @@ impl Update {
     /// Returns an error if the hash is invalid
     #[allow(clippy::missing_panics_doc)]
     pub fn validate(&self, client: &Client) -> Result<(), crate::Error> {
-        let format = format_description::parse("[day][month repr:short][year]").unwrap();
+        let format =
+            format_description::parse_borrowed::<1>("[day][month repr:short][year]").unwrap();
         client.validate_hash(
             &self.hash,
             format_args!(
@@ -118,7 +119,7 @@ pub(crate) struct MerchantTrace<'a> {
     #[serde(rename = "merchanttrace")]
     pub(crate) merchant_trace: &'a str,
     pub(crate) status: Message,
-    pub(crate) hash: Secret<Hash>,
+    pub(crate) hash: SecretBox<Hash>,
 }
 
 /// The following fields will be returned in the status response message only if
