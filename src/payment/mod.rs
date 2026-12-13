@@ -24,12 +24,12 @@ mod macros {
 
 pub mod express;
 
-use crate::{status, Client, Error, Hash, Payload};
-use async_trait::async_trait;
+use crate::{Client, Error, Hash, Payload, status};
 use error::Error as PaymentError;
 use rust_decimal::Decimal;
 use secrecy::SecretBox;
 use serde::{Deserialize, Serialize};
+use std::future::Future;
 use url::Url;
 
 /// Payment
@@ -79,15 +79,13 @@ impl<'a> Payment<'a> {
 }
 
 /// Message that can be submitted to Paynow
-#[async_trait]
 pub trait Submit {
     type Response;
 
     /// Submits the message to Paynow
-    async fn submit(self, client: &Client) -> Result<Self::Response, Error>;
+    fn submit(self, client: &Client) -> impl Future<Output = Result<Self::Response, Error>> + Send;
 }
 
-#[async_trait]
 impl Submit for &'_ Payment<'_> {
     type Response = Response;
 

@@ -1,5 +1,5 @@
-use paynow::payment::express::Method;
 use paynow::payment::Submit;
+use paynow::payment::express::Method;
 use paynow::{ApiKey, Client};
 use rust_decimal::Decimal;
 use serde::Deserialize;

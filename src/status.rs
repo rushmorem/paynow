@@ -6,7 +6,7 @@ use secrecy::SecretBox;
 use serde::de::{self, Unexpected, Visitor};
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use time::{format_description, Date};
+use time::{Date, format_description};
 use url::Url;
 
 /// Whenever the status of a transaction is changed, for example payment made,

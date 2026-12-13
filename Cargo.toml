@@ -9,10 +9,8 @@ readme = "README.md"
 keywords = ["payment", "gateway"]
 authors = ["rushmorem <rushmore@webenchanter.com>"]
 edition = "2024"
-rust-version = "1.97"
 
 [dependencies]
-async-trait = "0.1.92"
 celes = "3.0.1"
 reqwest = { version = "0.13.5", features = ["form"] }
 rust_decimal = "1.43.0"

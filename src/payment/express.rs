@@ -19,15 +19,14 @@ macro_rules! concat_express_payment {
                 province = $method_args.province,
                 country = $method_args.country,
                 token = $method_args.token,
-                ),
+            ),
         )
-    }
+    };
 }
 
-use super::error::Error as PaymentError;
 use super::Submit;
-use crate::{status, Client, Error, Hash, Payload};
-use async_trait::async_trait;
+use super::error::Error as PaymentError;
+use crate::{Client, Error, Hash, Payload, status};
 use celes::Country;
 use secrecy::SecretBox;
 use serde::{Deserialize, Serialize};
@@ -178,7 +177,6 @@ impl<'a> Payment<'a> {
     }
 }
 
-#[async_trait]
 impl Submit for &'_ Payment<'_> {
     type Response = Response;
 

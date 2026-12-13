@@ -17,11 +17,10 @@ pub mod payment;
 pub mod status;
 
 use payment::error::{Error as PaymentError, Response};
-use payment::{express, Payment};
+use payment::{Payment, express};
 use reqwest::header::CONTENT_LENGTH;
 use rust_decimal::Decimal;
 use secrecy::{CloneableSecret, ExposeSecret, SecretBox, SerializableSecret};
-use zeroize::Zeroize;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha512};
@@ -29,6 +28,7 @@ use status::{MerchantTrace, Update};
 use std::fmt::Arguments;
 use url::Url;
 use uuid::Uuid;
+use zeroize::Zeroize;
 
 /// Paynow API key
 pub type ApiKey = SecretBox<Key>;
