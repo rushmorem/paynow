@@ -6,8 +6,40 @@ use secrecy::SecretBox;
 use serde::de::{self, Unexpected, Visitor};
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use time::format_description::BorrowedFormatItem;
 use time::{Date, format_description};
 use url::Url;
+
+/// Paynow token expiry, for example `31-Dec-2027`.
+const TOKEN_EXPIRY: &str = "[day padding:none]-[month repr:short]-[year]";
+
+fn token_expiry_format() -> Vec<BorrowedFormatItem<'static>> {
+    format_description::parse_borrowed::<1>(TOKEN_EXPIRY).expect("token expiry format")
+}
+
+mod token_expiry {
+    use super::{Date, token_expiry_format};
+    use serde::{Deserialize, Deserializer, Serializer, de};
+
+    pub(super) fn deserialize<'de, D>(deserializer: D) -> Result<Date, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Date::parse(&value, &token_expiry_format()).map_err(de::Error::custom)
+    }
+
+    pub(super) fn serialize<S>(date: &Date, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(
+            &date
+                .format(&token_expiry_format())
+                .map_err(serde::ser::Error::custom)?,
+        )
+    }
+}
 
 /// Whenever the status of a transaction is changed, for example payment made,
 /// the Paynow server will send the following message to the merchant server.
@@ -24,6 +56,8 @@ pub struct Update {
     poll_url: Url,
     #[serde(flatten)]
     token: Option<Token>,
+    #[serde(flatten)]
+    instrument: Instrument,
     hash: SecretBox<Hash>,
 }
 
@@ -82,6 +116,16 @@ impl Update {
         self.token
     }
 
+    /// Payment instrument details, when Paynow included any
+    #[must_use]
+    pub fn instrument(&self) -> Option<&Instrument> {
+        if self.instrument.is_empty() {
+            None
+        } else {
+            Some(&self.instrument)
+        }
+    }
+
     /// Validate status update
     ///
     /// # Errors
@@ -89,12 +133,11 @@ impl Update {
     /// Returns an error if the hash is invalid
     #[allow(clippy::missing_panics_doc)]
     pub fn validate(&self, client: &Client) -> Result<(), crate::Error> {
-        let format =
-            format_description::parse_borrowed::<1>("[day][month repr:short][year]").unwrap();
+        let format = token_expiry_format();
         client.validate_hash(
             &self.hash,
             format_args!(
-                "{reference}{paynow_reference}{amount}{status}{poll_url}{token}",
+                "{reference}{paynow_reference}{amount}{status}{poll_url}{token}{instrument}",
                 reference = self.reference,
                 paynow_reference = self.paynow_reference,
                 amount = self.amount,
@@ -108,6 +151,7 @@ impl Update {
                     ),
                     None => String::new(),
                 },
+                instrument = self.instrument.hash_values(),
             ),
         )
     }
@@ -139,7 +183,7 @@ pub(crate) struct MerchantTrace<'a> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Token {
     token: String,
-    #[serde(rename = "tokenexpiry")]
+    #[serde(rename = "tokenexpiry", with = "token_expiry")]
     expiry: Date,
 }
 
@@ -157,9 +201,112 @@ impl Token {
     }
 
     /// Get expiry date
+    ///
+    /// Paynow sends this as `D-MMM-YYYY`, for example `31-Dec-2027`.
     #[must_use]
-    pub fn expiry(self) -> Date {
+    pub fn expiry(&self) -> Date {
         self.expiry
+    }
+}
+
+/// Details of the instrument that paid, when Paynow is allowed to return them.
+///
+/// Present for successful payments on integrations set up to return instrument
+/// details, and on passenger ticket transactions.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Instrument {
+    #[serde(rename = "paymentchannel")]
+    channel: Option<String>,
+    #[serde(rename = "paymentinstrument")]
+    instrument: Option<String>,
+    #[serde(rename = "paymentinstrumentname")]
+    name: Option<String>,
+    #[serde(rename = "paymentinstrumentnationality")]
+    nationality: Option<String>,
+    #[serde(rename = "paymentchannelreference")]
+    reference: Option<String>,
+    #[serde(rename = "paymentchanneleci")]
+    electronic_commerce_indicator: Option<String>,
+    #[serde(rename = "paymentfraudscore")]
+    fraud_score: Option<String>,
+    #[serde(rename = "paymentfrauddecision")]
+    fraud_decision: Option<String>,
+}
+
+impl Instrument {
+    fn is_empty(&self) -> bool {
+        self.channel.is_none()
+            && self.instrument.is_none()
+            && self.name.is_none()
+            && self.nationality.is_none()
+            && self.reference.is_none()
+            && self.electronic_commerce_indicator.is_none()
+            && self.fraud_score.is_none()
+            && self.fraud_decision.is_none()
+    }
+
+    fn hash_values(&self) -> String {
+        [
+            self.channel.as_deref(),
+            self.instrument.as_deref(),
+            self.name.as_deref(),
+            self.nationality.as_deref(),
+            self.reference.as_deref(),
+            self.electronic_commerce_indicator.as_deref(),
+            self.fraud_score.as_deref(),
+            self.fraud_decision.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    /// Channel name, for example Visa, Mastercard, or Ecocash
+    #[must_use]
+    pub fn channel(&self) -> Option<&str> {
+        self.channel.as_deref()
+    }
+
+    /// Masked card number or wallet number
+    #[must_use]
+    pub fn instrument(&self) -> Option<&str> {
+        self.instrument.as_deref()
+    }
+
+    /// Cardholder name
+    #[must_use]
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+
+    /// `Domestic` or `Foreign`
+    #[must_use]
+    pub fn nationality(&self) -> Option<&str> {
+        self.nationality.as_deref()
+    }
+
+    /// Approval code from the payment channel
+    #[must_use]
+    pub fn reference(&self) -> Option<&str> {
+        self.reference.as_deref()
+    }
+
+    /// Electronic Commerce Indicator
+    #[must_use]
+    pub fn electronic_commerce_indicator(&self) -> Option<&str> {
+        self.electronic_commerce_indicator.as_deref()
+    }
+
+    /// Fraud score
+    #[must_use]
+    pub fn fraud_score(&self) -> Option<&str> {
+        self.fraud_score.as_deref()
+    }
+
+    /// `Issue`, `Request Manual Review`, or `Reject`
+    #[must_use]
+    pub fn fraud_decision(&self) -> Option<&str> {
+        self.fraud_decision.as_deref()
     }
 }
 
@@ -272,3 +419,56 @@ status!(Error);
 status!(Ok);
 
 status!(NotFound);
+
+#[cfg(test)]
+mod tests {
+    use super::{Update, token_expiry_format};
+    use crate::{Client, Key};
+    use secrecy::{ExposeSecret, SecretBox};
+    use time::Date;
+    use uuid::Uuid;
+
+    #[test]
+    fn token_expiry_uses_paynows_format() {
+        let format = token_expiry_format();
+        let date = Date::parse("31-Dec-2027", &format).unwrap();
+        assert_eq!(date.format(&format).unwrap(), "31-Dec-2027");
+        let date = Date::parse("3-Mar-2019", &format).unwrap();
+        assert_eq!(date.format(&format).unwrap(), "3-Mar-2019");
+    }
+
+    #[test]
+    fn status_update_keeps_token_and_instrument_in_the_hash() {
+        let key = Uuid::parse_str("3e9fed89-60e1-4ce5-ab6e-6b1eb2d4f977").unwrap();
+        let client = Client::new(1201, SecretBox::new(Box::new(Key::from(key))));
+        let values = "REF951099.99Paidhttps://example.net/pollabc31-Dec-2027Visa";
+        let hash = client.hash(format_args!("{values}"));
+        let body = format!(
+            "reference=REF&paynowreference=9510&amount=99.99&status=Paid&pollurl=https%3A%2F%2Fexample.net%2Fpoll&token=abc&tokenexpiry=31-Dec-2027&paymentchannel=Visa&hash={}",
+            hash.expose_secret().0
+        );
+        let update: Update = serde_urlencoded::from_str(&body).unwrap();
+        assert_eq!(update.token().unwrap().token(), "abc");
+        assert_eq!(update.token().unwrap().expiry().to_string(), "2027-12-31");
+        assert_eq!(update.instrument().unwrap().channel(), Some("Visa"));
+        update.validate(&client).unwrap();
+        client.require_hash(&body).unwrap();
+    }
+
+    #[test]
+    fn status_update_without_a_token_still_parses() {
+        let key = Uuid::parse_str("3e9fed89-60e1-4ce5-ab6e-6b1eb2d4f977").unwrap();
+        let client = Client::new(1201, SecretBox::new(Box::new(Key::from(key))));
+        let values = "REF951099.99Createdhttps://example.net/poll";
+        let hash = client.hash(format_args!("{values}"));
+        let body = format!(
+            "reference=REF&paynowreference=9510&amount=99.99&status=Created&pollurl=https%3A%2F%2Fexample.net%2Fpoll&hash={}",
+            hash.expose_secret().0
+        );
+        let update: Update = serde_urlencoded::from_str(&body).unwrap();
+        assert!(update.token().is_none());
+        assert!(update.instrument().is_none());
+        update.validate(&client).unwrap();
+        client.require_hash(&body).unwrap();
+    }
+}

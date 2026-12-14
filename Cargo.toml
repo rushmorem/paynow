@@ -11,7 +11,6 @@ authors = ["rushmorem <rushmore@webenchanter.com>"]
 edition = "2024"
 
 [dependencies]
-celes = "3.0.1"
 reqwest = { version = "0.13.5", features = ["form"] }
 rust_decimal = "1.43.0"
 secrecy = { version = "0.10.3", features = ["serde"] }
@@ -19,7 +18,7 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_urlencoded = "0.7.1"
 sha2 = "0.11.3"
 thiserror = "2.0.21"
-time = { version = "0.3.55", features = ["serde", "formatting"] }
+time = { version = "0.3.55", features = ["formatting", "parsing", "serde"] }
 url = { version = "2.5.9", features = ["serde"] }
 uuid = { version = "1.29.3", features = ["serde"] }
 zeroize = "1.9.2"

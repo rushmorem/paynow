@@ -6,7 +6,7 @@ mod macros {
     #[macro_export]
     macro_rules! concat_payment {
         ($payment:expr) => {
-            format_args!("{id}{reference}{amount}{additional_info}{return_url}{result_url}{auth_email}{tokenize}{merchant_trace}{status}",
+            format_args!("{id}{reference}{amount}{additional_info}{return_url}{result_url}{auth_email}{auth_phone}{auth_name}{tokenize}{merchant_trace}{status}",
                          id=$payment.id,
                          reference=$payment.reference,
                          amount=$payment.amount,
@@ -14,6 +14,8 @@ mod macros {
                          return_url=$payment.return_url.map(|x| x.to_string()).unwrap_or(String::new()),
                          result_url=$payment.result_url,
                          auth_email=$payment.auth_email.unwrap_or(""),
+                         auth_phone=$payment.auth_phone.unwrap_or(""),
+                         auth_name=$payment.auth_name.unwrap_or(""),
                          tokenize=$payment.tokenize.map(|x| x.to_string()).unwrap_or(String::new()),
                          merchant_trace=$payment.merchant_trace.unwrap_or(""),
                          status=$payment.status,
@@ -46,6 +48,10 @@ pub struct Payment<'a> {
     pub(crate) result_url: &'a Url,
     #[serde(rename = "authemail")]
     pub(crate) auth_email: Option<&'a str>,
+    #[serde(rename = "authphone")]
+    pub(crate) auth_phone: Option<&'a str>,
+    #[serde(rename = "authname")]
+    pub(crate) auth_name: Option<&'a str>,
     pub(crate) tokenize: Option<bool>,
     #[serde(rename = "merchanttrace")]
     pub(crate) merchant_trace: Option<&'a str>,
@@ -60,8 +66,23 @@ impl<'a> Payment<'a> {
     }
 
     /// Set auth email
+    ///
+    /// Required for express checkout. Paynow uses it to sign the customer in
+    /// for the payment session.
     pub fn auth_email(&mut self, email: &'a str) -> &mut Self {
         self.auth_email = Some(email);
+        self
+    }
+
+    /// Set the customer's mobile number for this payment session
+    pub fn auth_phone(&mut self, phone: &'a str) -> &mut Self {
+        self.auth_phone = Some(phone);
+        self
+    }
+
+    /// Set the customer's name for this payment session
+    pub fn auth_name(&mut self, name: &'a str) -> &mut Self {
+        self.auth_name = Some(name);
         self
     }
 
@@ -71,7 +92,10 @@ impl<'a> Payment<'a> {
         self
     }
 
-    /// Set tokenize
+    /// Ask Paynow to return a reusable card token
+    ///
+    /// Applies when the customer pays with Visa, Mastercard, or Zimswitch.
+    /// Paynow must have enabled tokenization for the integration.
     pub fn tokenize(&mut self, tokenize: bool) -> &mut Self {
         self.tokenize = Some(tokenize);
         self
@@ -124,15 +148,6 @@ impl Submit for &'_ Payment<'_> {
                 }
                 error => error,
             })?;
-        client.validate_hash(
-            &res.hash,
-            format_args!(
-                "{status}{browser_url}{poll_url}",
-                status = res.status,
-                browser_url = res.browser_url,
-                poll_url = res.poll_url
-            ),
-        )?;
         Ok(res)
     }
 }
@@ -145,6 +160,10 @@ pub struct Response {
     browser_url: Url,
     #[serde(rename = "pollurl")]
     poll_url: Url,
+    /// Present on some successful initiate responses. Included in the hash
+    /// when Paynow sends it.
+    #[serde(default, rename = "paynowreference")]
+    paynow_reference: Option<u64>,
     hash: SecretBox<Hash>,
 }
 
@@ -171,6 +190,12 @@ impl Response {
     #[must_use]
     pub fn take_poll_url(self) -> Url {
         self.poll_url
+    }
+
+    /// Paynow reference, when the initiate response includes one
+    #[must_use]
+    pub fn paynow_reference(&self) -> Option<u64> {
+        self.paynow_reference
     }
 }
 
@@ -204,5 +229,46 @@ pub(crate) mod error {
                 _ => Self::Response(res.error),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Payment;
+    use crate::{Client, Key};
+    use rust_decimal::Decimal;
+    use secrecy::{ExposeSecret, SecretBox};
+    use serde::Serialize;
+    use url::Url;
+    use uuid::Uuid;
+
+    #[test]
+    fn initiate_fields_hash_to_the_documented_value() {
+        let key = Uuid::parse_str("3e9fed89-60e1-4ce5-ab6e-6b1eb2d4f977").unwrap();
+        let client = Client::new(1201, SecretBox::new(Box::new(Key::from(key))));
+        let return_url = Url::parse("http://www.google.com/search?q=returnurl").unwrap();
+        let result_url = Url::parse("http://www.google.com/search?q=resulturl").unwrap();
+        let mut payment =
+            client.payment("TEST REF", Decimal::new(9999, 2), &return_url, &result_url);
+        payment.additional_info("A test ticket transaction");
+
+        let hash = client.hash(concat_payment!(payment));
+        assert_eq!(
+            hash.expose_secret().0,
+            "2A033FC38798D913D42ECB786B9B19645ADEDBDE788862032F1BD82CF3B92DEF84F316385D5B40DBB35F1A4FD7D5BFE73835174136463CDD48C9366B0749C689"
+        );
+
+        #[derive(Serialize)]
+        struct Msg<'a> {
+            #[serde(flatten)]
+            payment: &'a Payment<'a>,
+            hash: SecretBox<crate::Hash>,
+        }
+        let body = serde_urlencoded::to_string(&Msg {
+            payment: &payment,
+            hash: hash.clone(),
+        })
+        .unwrap();
+        client.require_hash(&body).unwrap();
     }
 }

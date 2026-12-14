@@ -105,6 +105,8 @@ impl Client {
             additional_info: None,
             return_url: Some(return_url),
             auth_email: None,
+            auth_phone: None,
+            auth_name: None,
             tokenize: None,
             merchant_trace: None,
         }
@@ -131,6 +133,8 @@ impl Client {
             additional_info: None,
             merchant_trace: Some(merchant_trace),
             auth_email: Some(auth_email),
+            auth_phone: None,
+            auth_name: None,
             status: status::Message,
         };
         express::Payment { payment, method }
@@ -161,8 +165,58 @@ impl Client {
                 }
                 error => error,
             })?;
-        status.validate(self)?;
         Ok(status)
+    }
+
+    /// Submit the OTP a customer received for an O'mari express payment
+    ///
+    /// `remote_otp_url` is [`express::Response::remote_otp_url`]. After five
+    /// wrong attempts Paynow cancels the transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the OTP is rejected or the integration ID is invalid.
+    ///
+    /// [`express::Response::remote_otp_url`]: payment::express::Response::remote_otp_url
+    pub async fn submit_otp(&self, remote_otp_url: &Url, otp: &str) -> Result<Update, Error> {
+        #[derive(Serialize)]
+        struct Otp<'a> {
+            id: u64,
+            otp: &'a str,
+            status: status::Message,
+            hash: SecretBox<Hash>,
+        }
+        let id = self.id;
+        let status = status::Message;
+        let payload = Otp {
+            id,
+            otp,
+            status,
+            hash: self.hash(format_args!("{id}{otp}{status}")),
+        };
+        self.submit(remote_otp_url.clone(), Payload::Form(&payload))
+            .await
+            .map_err(|err| match err {
+                Error::UnexpectedResponse(error, msg) => {
+                    match serde_urlencoded::from_str::<'_, payment::error::Response>(&msg) {
+                        Ok(res) => match payment::error::Error::from(res) {
+                            payment::error::Error::InvalidId => Error::InvalidId(self.id),
+                            payment::error::Error::InsufficientBalance => {
+                                Error::InsufficientBalance
+                            }
+                            payment::error::Error::Response(msg) => {
+                                Error::Response(reqwest::StatusCode::OK, msg)
+                            }
+                            payment::error::Error::AmountOverflow
+                            | payment::error::Error::InvalidAmount => {
+                                Error::UnexpectedResponse(error, msg)
+                            }
+                        },
+                        Err(..) => Error::UnexpectedResponse(error, msg),
+                    }
+                }
+                error => error,
+            })
     }
 
     /// Lookup payment status
@@ -173,7 +227,9 @@ impl Client {
     pub async fn trace_payment(&self, merchant_trace: &str) -> Result<Update, Error> {
         #[derive(Deserialize)]
         struct NotFound {
+            #[allow(dead_code)]
             status: status::NotFound,
+            #[allow(dead_code)]
             hash: SecretBox<Hash>,
         }
         let id = self.id;
@@ -198,11 +254,9 @@ impl Client {
             .await
             .map_err(|err| match err {
                 Error::UnexpectedResponse(error, msg) => {
-                    if let Ok(error) = serde_urlencoded::from_str::<'_, NotFound>(&msg) {
-                        return match self
-                            .validate_hash(&error.hash, format_args!("{}", error.status))
-                        {
-                            Ok(_) => Error::NotFound(merchant_trace.to_owned()),
+                    if serde_urlencoded::from_str::<'_, NotFound>(&msg).is_ok() {
+                        return match self.require_hash(&msg) {
+                            Ok(()) => Error::NotFound(merchant_trace.to_owned()),
                             Err(error) => error,
                         };
                     }
@@ -220,7 +274,6 @@ impl Client {
                 }
                 error => error,
             })?;
-        status.validate(self)?;
         Ok(status)
     }
 
@@ -242,6 +295,29 @@ impl Client {
         Ok(())
     }
 
+    /// Check a Paynow body against its `hash` field.
+    ///
+    /// Every value except `hash` is concatenated in the order Paynow sent it.
+    fn require_hash(&self, body: &str) -> Result<(), Error> {
+        let mut concat = String::new();
+        let mut received = None;
+        for (key, value) in url::form_urlencoded::parse(body.as_bytes()) {
+            if key.eq_ignore_ascii_case("hash") {
+                received = Some(value.into_owned());
+            } else {
+                concat.push_str(&value);
+            }
+        }
+        let Some(received) = received else {
+            return Err(Error::HashMismatch(concat));
+        };
+        let expected = self.hash(format_args!("{concat}"));
+        if !expected.expose_secret().0.eq_ignore_ascii_case(&received) {
+            return Err(Error::HashMismatch(concat));
+        }
+        Ok(())
+    }
+
     async fn submit<T, O>(&self, endpoint: Url, payload: Payload<'_, T>) -> Result<O, Error>
     where
         T: Serialize,
@@ -258,7 +334,10 @@ impl Client {
         if !code.is_success() {
             return Err(Error::Response(code, message));
         }
-        serde_urlencoded::from_str(&message).map_err(|e| Error::UnexpectedResponse(e, message))
+        let parsed = serde_urlencoded::from_str(&message)
+            .map_err(|e| Error::UnexpectedResponse(e, message.clone()))?;
+        self.require_hash(&message)?;
+        Ok(parsed)
     }
 }
 
@@ -314,4 +393,33 @@ pub enum Error {
         #[from]
         time::error::Format,
     ),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Client, Key};
+    use secrecy::{ExposeSecret, SecretBox};
+    use uuid::Uuid;
+
+    fn client() -> Client {
+        let key = Uuid::parse_str("3e9fed89-60e1-4ce5-ab6e-6b1eb2d4f977").unwrap();
+        Client::new(1201, SecretBox::new(Box::new(Key::from(key))))
+    }
+
+    #[test]
+    fn hashes_the_documented_initiate_message() {
+        let hash = client().hash(format_args!(
+            "1201TEST REF99.99A test ticket transactionhttp://www.google.com/search?q=returnurlhttp://www.google.com/search?q=resulturlMessage"
+        ));
+        assert_eq!(
+            hash.expose_secret().0,
+            "2A033FC38798D913D42ECB786B9B19645ADEDBDE788862032F1BD82CF3B92DEF84F316385D5B40DBB35F1A4FD7D5BFE73835174136463CDD48C9366B0749C689"
+        );
+    }
+
+    #[test]
+    fn verifies_the_documented_inbound_hash() {
+        let body = "status=Ok&browserurl=https%3a%2f%2fstaging.paynow.co.zw%2fPayment%2fConfirmPayment%2f9510&pollurl=https%3a%2f%2fstaging.paynow.co.zw%2fInterface%2fCheckPayment%2f%3fguid%3dc7ed41da-0159-46da-b428-69549f770413&paynowreference=9510&hash=750DD0B0DF374678707BB5AF915AF81C228B9058AD57BB7120569EC68BBB9C2EFC1B26C6375D2BC562AC909B3CD6B2AF1D42E1A5E479FFAC8F4FB3FDCE71DF4D";
+        client().require_hash(body).unwrap();
+    }
 }
